@@ -92,7 +92,7 @@ const tools = await mcp.send({ jsonrpc: "2.0", id: 1, method: "tools/list", para
 flowchart LR
     Test["Your App / Agent Test Suite"] --> Fetch["createTapeFetch / tokentape proxy"]
     Fetch --> Match["Canonical / Messages Fingerprint"]
-    Match -->|Cassette HIT| Replay["Instant JSON or SSE Stream Replay ($0)"]
+    Match -->|Cassette HIT| Replay["Instant JSON or SSE Stream Replay (0 USD)"]
     Match -->|Record Mode| Upstream["OpenAI / Anthropic / Gemini / MCP"]
     Upstream --> Scrub["Secret Scrubber + Token Usage Extractor"]
     Scrub --> Disk["Git-Committed Cassette JSON"]
