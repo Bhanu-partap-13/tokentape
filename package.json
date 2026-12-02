@@ -37,7 +37,7 @@
     }
   },
   "bin": {
-    "tokentape": "./dist/cli.js"
+    "tokentape": "dist/cli.js"
   },
   "files": [
     "dist",
