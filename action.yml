@@ -1,0 +1,25 @@
+name: "tokentape LLM Cassette Gate"
+description: "Verify committed LLM & MCP test cassettes for schema integrity, zero leaked API keys, and report CI token/USD savings."
+author: "musbabaff"
+branding:
+  icon: "shield"
+  color: "purple"
+inputs:
+  path:
+    description: "Path to cassette file or directory"
+    required: false
+    default: "."
+  stats:
+    description: "Print token & estimated USD savings summary after verification"
+    required: false
+    default: "true"
+runs:
+  using: "composite"
+  steps:
+    - name: Verify cassettes for leaked secrets
+      shell: bash
+      run: npx --yes tokentape verify "${{ inputs.path }}"
+    - name: Print CI token savings
+      if: ${{ inputs.stats == 'true' }}
+      shell: bash
+      run: npx --yes tokentape stats "${{ inputs.path }}"
