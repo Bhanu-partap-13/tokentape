@@ -1,0 +1,17 @@
+name: Provider / Pricing / Adapter Request
+description: Request a new LLM provider route, model pricing entry, or MCP transport adapter.
+labels: ["adapter-request", "good first issue", "help wanted"]
+body:
+  - type: input
+    id: target
+    attributes:
+      label: Provider, model, or MCP transport
+      placeholder: "e.g. AWS Bedrock / Ollama / Groq / MCP stdio wrapper"
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details & reference docs
+    validations:
+      required: true

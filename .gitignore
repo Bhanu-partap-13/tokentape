@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-test/
+.tokentape/
+*.tgz
+.DS_Store
+Thumbs.db
+coverage/

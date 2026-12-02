@@ -1,0 +1,16 @@
+name: Bug Report
+description: Report a replay mismatch, streaming bug, or secret-scrubbing issue.
+labels: ["bug", "status: needs-triage"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction (with redacted cassette snippet)
+    validations:
+      required: true
