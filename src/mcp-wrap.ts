@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createMcpTape, type JsonRpcRequest, type JsonRpcResponse, type McpTransportHandler } from "./mcp.js";
 import type { ScrubOptions } from "./scrubber.js";
@@ -26,6 +28,34 @@ interface ChildTransport {
   readonly send: McpTransportHandler;
   forward(message: unknown): Promise<void>;
   close(): Promise<void>;
+}
+
+function lockCassette(path: string): () => void {
+  const lockPath = `${resolve(path)}.lock`;
+  mkdirSync(dirname(lockPath), { recursive: true });
+  let fd: number;
+  try {
+    fd = openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(`[tokentape/mcp-wrap] Cassette is already in use for recording: ${path}`);
+    }
+    throw error;
+  }
+  try {
+    writeFileSync(fd, `${process.pid}\n`);
+  } catch (error) {
+    closeSync(fd);
+    unlinkSync(lockPath);
+    throw error;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    closeSync(fd);
+    unlinkSync(lockPath);
+  };
 }
 
 function responseKey(id: string | number | null): string {
@@ -65,6 +95,7 @@ function createChildTransport(command: string, args: readonly string[]): ChildTr
   const child = spawn(command, [...args], {
     stdio: ["pipe", "pipe", "inherit"],
     windowsHide: true,
+    detached: process.platform !== "win32",
   });
   const pending = new Map<string, PendingResponse>();
   let terminalError: Error | undefined;
@@ -182,16 +213,28 @@ function createChildTransport(command: string, args: readonly string[]): ChildTr
 
   const close = (): Promise<void> => {
     closePromise ??= (async () => {
+      const terminateTree = (force: boolean): void => {
+        if (!child.pid) return;
+        if (process.platform === "win32") {
+          const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            stdio: "ignore", windowsHide: true,
+          });
+          killer.on("error", () => { child.kill(); });
+        } else {
+          try { process.kill(-child.pid, force ? "SIGKILL" : "SIGTERM"); }
+          catch { child.kill(force ? "SIGKILL" : "SIGTERM"); }
+        }
+      };
       await started.catch(() => {});
       const writesFlushed = await settlesWithin(writeTail, SHUTDOWN_GRACE_MS);
       if (writesFlushed && !child.stdin.destroyed && !child.stdin.writableEnded) {
         child.stdin.end();
       } else if (!writesFlushed) {
-        child.kill();
+        terminateTree(false);
       }
 
-      if (!(await settlesWithin(childClosed, SHUTDOWN_GRACE_MS))) child.kill();
-      if (!(await settlesWithin(childClosed, TERMINATE_GRACE_MS))) child.kill("SIGKILL");
+      if (!(await settlesWithin(childClosed, SHUTDOWN_GRACE_MS))) terminateTree(false);
+      if (!(await settlesWithin(childClosed, TERMINATE_GRACE_MS))) terminateTree(true);
       if (!(await settlesWithin(childClosed, KILL_GRACE_MS))) {
         const error = new Error("[tokentape/mcp-wrap] Child process did not terminate after SIGKILL.");
         terminalError = error;
@@ -210,71 +253,46 @@ function createChildTransport(command: string, args: readonly string[]): ChildTr
 }
 
 export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
-  const mode = options.mode ?? "replay";
+  const requestedMode = options.mode ?? "replay";
+  const releaseLock = requestedMode === "record" || requestedMode === "auto"
+    ? lockCassette(options.cassettePath) : undefined;
+  let mode: TapeMode = requestedMode;
   let transport: ChildTransport | undefined;
-  let initializeRequest: JsonRpcRequest | undefined;
-  let liveInitialized = false;
-  let liveInitialization: Promise<JsonRpcResponse> | undefined;
-  const bufferedNotifications: JsonRpcRequest[] = [];
-
-  const startLiveInitialization = (request: JsonRpcRequest): Promise<JsonRpcResponse> => {
-    if (liveInitialization) return liveInitialization;
-    if (!transport) throw new Error("[tokentape/mcp-wrap] Live MCP transport is unavailable.");
-
-    liveInitialization = (async () => {
-      const response = await transport!.send(request);
-      if (response.error) {
-        throw new Error(`[tokentape/mcp-wrap] Live MCP initialization failed: ${response.error.message}`);
-      }
-      // Enqueue the buffered notifications without yielding so newly arriving
-      // notifications cannot overtake them in the child's serialized write queue.
-      const forwards = bufferedNotifications.splice(0).map((notification) =>
-        transport!.forward(notification),
-      );
-      liveInitialized = true;
-      await Promise.all(forwards);
-      return response;
-    })();
-    return liveInitialization;
-  };
-
-  const initializeLiveChild = async (): Promise<void> => {
-    if (liveInitialized) return;
-    if (!initializeRequest) {
-      throw new Error(
-        "[tokentape/mcp-wrap] Cannot forward an auto-mode cassette miss before an initialize request.",
-      );
-    }
-    await startLiveInitialization(initializeRequest);
-  };
 
   const upstream: McpTransportHandler = async (request) => {
     if (!transport) throw new Error("[tokentape/mcp-wrap] Live MCP transport is unavailable.");
-
-    if (request.method === "initialize") {
-      return startLiveInitialization(request);
-    }
-
-    if (mode === "auto" && !liveInitialized) await initializeLiveChild();
     return transport.send(request);
   };
 
   // Cassette parsing happens before the child exists. An invalid cassette can
   // therefore never leave an unowned server process behind.
-  const tape = createMcpTape({
+  let tape: ReturnType<typeof createMcpTape>;
+  try {
+    tape = createMcpTape({
     cassettePath: options.cassettePath,
-    mode,
+    mode: requestedMode,
     upstream,
     scrub: options.scrub,
-  });
+    });
+    if (requestedMode === "auto") {
+      mode = tape.store.getDocument().mcpEntries?.length ? "replay" : "record";
+      tape = createMcpTape({ cassettePath: options.cassettePath, mode, upstream, scrub: options.scrub });
+    }
+  } catch (error) {
+    releaseLock?.();
+    throw error;
+  }
 
   const inputLines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   const inFlight = new Set<Promise<void>>();
   let interrupted = false;
+  let resolveSignal!: () => void;
+  const signalReceived = new Promise<void>((resolve) => { resolveSignal = resolve; });
   const stopForSignal = (exitCode: number): void => {
     interrupted = true;
     process.exitCode = exitCode;
     inputLines.close();
+    resolveSignal();
   };
   const onSigint = (): void => stopForSignal(130);
   const onSigterm = (): void => stopForSignal(143);
@@ -324,14 +342,8 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
         continue;
       }
 
-      if (message.method === "initialize") initializeRequest = message;
-
       if (!("id" in message)) {
-        if (mode === "auto" && initializeRequest && !liveInitialized) {
-          bufferedNotifications.push(message);
-        } else if (transport) {
-          track(transport.forward(message));
-        }
+        if (transport) track(transport.forward(message));
         continue;
       }
 
@@ -341,7 +353,7 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
     }
 
     const pendingAtEof = Promise.allSettled([...inFlight]);
-    if (!interrupted) await settlesWithin(pendingAtEof, REQUEST_DRAIN_MS);
+    if (!interrupted) await settlesWithin(Promise.race([pendingAtEof, signalReceived]), REQUEST_DRAIN_MS);
   } finally {
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
@@ -349,6 +361,7 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
       await transport?.close();
     } finally {
       await Promise.allSettled([...inFlight]);
+      releaseLock?.();
     }
   }
 }

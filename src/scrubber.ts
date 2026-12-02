@@ -62,7 +62,7 @@ export function scrubUrl(rawUrl: string): string {
 export function scrubText(text: string, options?: ScrubOptions): string {
   let result = text;
   for (const secret of options?.extraSecrets ?? []) {
-    if (secret && secret.length >= 6) {
+    if (secret) {
       result = result.split(secret).join("[REDACTED]");
     }
   }

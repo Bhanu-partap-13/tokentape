@@ -101,6 +101,12 @@ you explicitly select `record`, `auto`, or `passthrough`. Known API-key formats 
 redacted from recorded MCP parameters, results, and errors. Use `--secret <value>` for
 additional credentials. Cassettes can still contain prompts, file contents, and other
 application data, so review them before committing or sharing them.
+In `auto` mode an existing MCP cassette is replayed for the whole session; a new
+cassette is recorded for the whole session. A missing entry in a replay session
+returns an error rather than switching to a live server with different state.
+Only one `mcp-wrap` recorder may use a cassette path at a time; a `.lock` file
+prevents a second writer. Remove an orphaned lock only after checking that no
+recorder still owns that cassette.
 
 ---
 

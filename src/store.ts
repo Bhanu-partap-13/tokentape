@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { estimateUsageCostUsd } from "./pricing.js";
 import type { CassetteEntry, CassetteFile, CassetteStats, McpCassetteEntry } from "./types.js";
@@ -83,7 +84,18 @@ export class CassetteStore {
 
   public save(): void {
     mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, `${JSON.stringify(this.doc, null, 2)}\n`, "utf8");
+    const temp = `${this.filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      const fd = openSync(temp, "wx", 0o600);
+      try {
+        writeFileSync(fd, `${JSON.stringify(this.doc, null, 2)}\n`, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temp, this.filePath);
+    } finally {
+      if (existsSync(temp)) unlinkSync(temp);
+    }
   }
 }
 

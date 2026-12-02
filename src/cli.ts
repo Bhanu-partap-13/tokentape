@@ -244,6 +244,11 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
+    if ("secret" in flags && (extraSecret === undefined || extraSecret.length === 0)) {
+      console.error("--secret requires a non-empty value (use --secret=<value> for values starting with '-').");
+      process.exitCode = 1;
+      return;
+    }
 
     await runMcpWrap({
       cassettePath,

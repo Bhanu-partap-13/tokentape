@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -109,6 +109,7 @@ describe("tokentape CLI", () => {
       const cassetteDocument = JSON.parse(readFileSync(cassette, "utf8")) as { mcpEntries: unknown[] };
       assert.equal(cassetteDocument.mcpEntries.length, 1);
       assert.equal(readFileSync(cassette, "utf8").includes(secret), false);
+      assert.equal(existsSync(`${cassette}.lock`), false);
 
       const replayRequest = JSON.stringify({
         jsonrpc: "2.0",
@@ -182,10 +183,11 @@ describe("tokentape CLI", () => {
     }
   });
 
-  it("initializes a live child before forwarding an auto-mode cassette miss", () => {
+  it("keeps an auto session on cassette replay after a miss", () => {
     const dir = mkdtempSync(join(tmpdir(), "tokentape-mcp-auto-init-"));
     const cassette = join(dir, "mcp.json");
     const mockServer = join(dir, "initialized-server.mjs");
+    const marker = join(dir, "started.txt");
     const initParams = { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "1" } };
     writeFileSync(
       cassette,
@@ -206,26 +208,7 @@ describe("tokentape CLI", () => {
       }),
       "utf8",
     );
-    writeFileSync(
-      mockServer,
-      [
-        'import { createInterface } from "node:readline";',
-        'const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });',
-        'let ready = false;',
-        'for await (const line of lines) {',
-        '  const message = JSON.parse(line);',
-        '  if (message.method === "initialize") {',
-        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2025-03-26", capabilities: {} } }) + "\\n");',
-        '  } else if (message.method === "notifications/initialized") {',
-        '    ready = true;',
-        '  } else if (message.method === "tools/list") {',
-        '    const response = ready ? { result: { tools: [{ name: "live_tool" }] } } : { error: { code: -32002, message: "not initialized" } };',
-        '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...response }) + "\\n");',
-        '  }',
-        '}',
-      ].join("\n"),
-      "utf8",
-    );
+    writeFileSync(mockServer, 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], "started");', "utf8");
 
     try {
       const input = [
@@ -235,13 +218,13 @@ describe("tokentape CLI", () => {
       ].join("\n");
       const output = execFileSync(
         process.execPath,
-        [CLI_PATH, "mcp-wrap", "--cassette", cassette, "--mode", "auto", "--", process.execPath, mockServer],
+        [CLI_PATH, "mcp-wrap", "--cassette", cassette, "--mode", "auto", "--", process.execPath, mockServer, marker],
         { encoding: "utf8", input: `${input}\n`, timeout: 8_000 },
       );
       const messages = output.trim().split(/\r?\n/).map((line) => JSON.parse(line) as JsonRpcLike);
       const toolsResponse = messages.find((message) => message.id === 2);
-      assert.deepEqual(toolsResponse?.result, { tools: [{ name: "live_tool" }] });
-      assert.equal(toolsResponse?.error, undefined);
+      assert.match(JSON.stringify(toolsResponse?.error), /Cassette miss/);
+      assert.equal(existsSync(marker), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -262,6 +245,29 @@ describe("tokentape CLI", () => {
         { encoding: "utf8", input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`, timeout: 5_000 },
       );
       assert.notEqual(result.status, 0);
+      assert.equal(existsSync(marker), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a missing hyphen-prefixed secret and an already locked cassette", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tokentape-mcp-options-"));
+    const cassette = join(dir, "mcp.json");
+    const mockServer = join(dir, "marker.mjs");
+    const marker = join(dir, "started.txt");
+    writeFileSync(mockServer, 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], "started");', "utf8");
+    const base = [CLI_PATH, "mcp-wrap", "--cassette", cassette, "--mode", "record"];
+    try {
+      const invalid = spawnSync(process.execPath, [...base, "--secret", "-abc", "--", process.execPath, mockServer, marker], { encoding: "utf8" });
+      assert.notEqual(invalid.status, 0);
+      assert.match(invalid.stderr, /--secret requires/);
+      assert.equal(existsSync(marker), false);
+
+      writeFileSync(`${cassette}.lock`, "existing writer", "utf8");
+      const locked = spawnSync(process.execPath, [...base, "--", process.execPath, mockServer, marker], { encoding: "utf8" });
+      assert.notEqual(locked.status, 0);
+      assert.match(locked.stderr, /already in use/);
       assert.equal(existsSync(marker), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -333,6 +339,39 @@ describe("tokentape CLI", () => {
       });
       const recorded = JSON.parse(readFileSync(cassette, "utf8")) as { mcpEntries: unknown[] };
       assert.equal(recorded.mcpEntries.length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("interrupts an EOF drain when signaled", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tokentape-mcp-signal-"));
+    const cassette = join(dir, "mcp.json");
+    const mockServer = join(dir, "pending-server.mjs");
+    writeFileSync(mockServer, 'process.stdin.resume(); setInterval(() => {}, 1000);', "utf8");
+
+    try {
+      const wrapper = spawn(process.execPath, [
+        CLI_PATH, "mcp-wrap", "--cassette", cassette, "--mode", "record", "--", process.execPath, mockServer,
+      ], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      wrapper.stdout.resume();
+      wrapper.stderr.resume();
+      const closed = new Promise<number | null>((resolve, reject) => {
+        wrapper.once("error", reject);
+        wrapper.once("close", (code) => resolve(code));
+      });
+      wrapper.stdin.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      const signaledAt = Date.now();
+      wrapper.kill("SIGINT");
+      const timer = setTimeout(() => wrapper.kill("SIGKILL"), 8_000);
+      try {
+        const code = await closed;
+        assert.notEqual(code, 0);
+        assert.ok(Date.now() - signaledAt < 8_000, "signal must interrupt the 30-second EOF drain");
+      } finally {
+        clearTimeout(timer);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

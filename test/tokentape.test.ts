@@ -9,10 +9,14 @@ import {
   createMcpTape,
   createTapeFetch,
   detectLeakedSecrets,
+  scrubText,
   startTapeProxy,
 } from "../src/index.js";
 
 describe("tokentape HTTP, SSE streaming, secret scrubbing, proxy & MCP", () => {
+  it("redacts explicitly supplied short secrets", () => {
+    assert.equal(scrubText("token=abc", { extraSecrets: ["abc"] }), "token=[REDACTED]");
+  });
   it("records & deterministically replays JSON + SSE streaming responses while scrubbing secrets", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tokentape-test-"));
     const cassettePath = join(dir, "llm.cassette.json");
