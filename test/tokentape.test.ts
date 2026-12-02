@@ -158,4 +158,53 @@ describe("tokentape HTTP, SSE streaming, secret scrubbing, proxy & MCP", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("scrubs MCP parameters, results, and error data before writing them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tokentape-mcp-scrub-"));
+    const cassettePath = join(dir, "mcp.json");
+    const secret = "sk-proj-MCPSECRET12345678901234567890";
+
+    try {
+      const tape = createMcpTape({
+        cassettePath,
+        mode: "record",
+        upstream: async (request) => request.method === "tools/error"
+          ? {
+              jsonrpc: "2.0",
+              id: request.id ?? null,
+              error: { code: -32000, message: "failed", data: { credential: secret } },
+            }
+          : {
+              jsonrpc: "2.0",
+              id: request.id ?? null,
+              result: { credential: secret },
+            },
+      });
+
+      await tape.send({ jsonrpc: "2.0", id: 1, method: "tools/result", params: { credential: secret } });
+      await tape.send({ jsonrpc: "2.0", id: 2, method: "tools/error", params: { credential: secret } });
+
+      const raw = readFileSync(cassettePath, "utf8");
+      assert.equal(raw.includes(secret), false);
+      assert.match(raw, /\[REDACTED\]/);
+
+      const replay = createMcpTape({ cassettePath, mode: "replay" });
+      const result = await replay.send({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/result",
+        params: { credential: secret },
+      });
+      const error = await replay.send({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/error",
+        params: { credential: secret },
+      });
+      assert.deepEqual(result.result, { credential: "[REDACTED]" });
+      assert.deepEqual(error.error?.data, { credential: "[REDACTED]" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

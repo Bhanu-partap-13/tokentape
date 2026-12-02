@@ -96,6 +96,12 @@ tokentape mcp-wrap --cassette ./cassettes/filesystem.json --mode record -- npx @
 tokentape mcp-wrap --cassette ./cassettes/filesystem.json --mode replay -- npx @modelcontextprotocol/server-filesystem .
 ```
 
+`mcp-wrap` defaults to `replay`, so it never starts a server or writes a cassette unless
+you explicitly select `record`, `auto`, or `passthrough`. Known API-key formats are
+redacted from recorded MCP parameters, results, and errors. Use `--secret <value>` for
+additional credentials. Cassettes can still contain prompts, file contents, and other
+application data, so review them before committing or sharing them.
+
 ---
 
 ## Architecture
@@ -116,7 +122,7 @@ flowchart LR
 
 ```bash
 tokentape proxy --cassette <file.json> [--port 4141] [--mode auto|record|replay] [--strategy canonical|exact|messages] [--target <url>]
-tokentape mcp-wrap --cassette <file.json> [--mode auto|record|replay|passthrough] -- <command> [args...]
+tokentape mcp-wrap --cassette <file.json> [--mode auto|record|replay|passthrough] [--secret <value>] -- <command> [args...]
 tokentape stats <file-or-dir> [--json]      # Token counts & estimated USD saved per CI run
 tokentape verify <file-or-dir> [--json]     # CI gate: validates schema & fails if any API key leaked
 tokentape inspect <file.json> [--json]      # Inspect recorded HTTP/SSE/MCP entries

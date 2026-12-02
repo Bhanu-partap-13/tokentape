@@ -13,7 +13,7 @@ function printHelp(): void {
 
 Usage:
   tokentape proxy --cassette <file.json> [options]   Start local LLM HTTP/SSE record-replay proxy
-  tokentape mcp-wrap --cassette <file.json> [--mode <mode>] -- <command> [args...]
+  tokentape mcp-wrap --cassette <file.json> [--mode <mode>] [--secret <value>] -- <command> [args...]
                                                      Wrap a newline-delimited stdio MCP server
   tokentape stats <file-or-dir> [--json]             Calculate recorded tokens & estimated USD saved
   tokentape verify <file-or-dir> [--json]            Validate cassette schema & fail if secrets leaked
@@ -231,10 +231,11 @@ async function main(): Promise<void> {
 
   if (command === "mcp-wrap") {
     const cassettePath = strFlag(flags, "cassette");
-    const mode = (strFlag(flags, "mode") ?? "auto") as TapeMode;
+    const mode = (strFlag(flags, "mode") ?? "replay") as TapeMode;
+    const extraSecret = strFlag(flags, "secret");
     const validModes: readonly TapeMode[] = ["auto", "record", "replay", "passthrough"];
     if (!cassettePath || wrappedCommand.length === 0) {
-      console.error("Usage: tokentape mcp-wrap --cassette <file.json> [--mode <mode>] -- <command> [args...]");
+      console.error("Usage: tokentape mcp-wrap --cassette <file.json> [--mode <mode>] [--secret <value>] -- <command> [args...]");
       process.exitCode = 1;
       return;
     }
@@ -249,6 +250,7 @@ async function main(): Promise<void> {
       mode,
       command: wrappedCommand[0]!,
       args: wrappedCommand.slice(1),
+      scrub: extraSecret ? { extraSecrets: [extraSecret] } : undefined,
     });
     return;
   }
