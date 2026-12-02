@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   computeStats,
+  CassetteStore,
   createMcpTape,
   createTapeFetch,
   detectLeakedSecrets,
@@ -16,6 +17,19 @@ import {
 describe("tokentape HTTP, SSE streaming, secret scrubbing, proxy & MCP", () => {
   it("redacts explicitly supplied short secrets", () => {
     assert.equal(scrubText("token=abc", { extraSecrets: ["abc"] }), "token=[REDACTED]");
+  });
+  it("preserves existing cassette permissions across atomic saves", () => {
+    if (process.platform === "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "tokentape-permissions-"));
+    const cassette = join(dir, "shared.json");
+    try {
+      writeFileSync(cassette, JSON.stringify({ schemaVersion: 1, name: "shared", createdAt: "2026-01-01", updatedAt: "2026-01-01", entries: [] }));
+      chmodSync(cassette, 0o640);
+      new CassetteStore(cassette).save();
+      assert.equal(statSync(cassette).mode & 0o777, 0o640);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it("records & deterministically replays JSON + SSE streaming responses while scrubbing secrets", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tokentape-test-"));

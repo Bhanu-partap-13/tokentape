@@ -209,6 +209,7 @@ describe("tokentape CLI", () => {
       "utf8",
     );
     writeFileSync(mockServer, 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], "started");', "utf8");
+    writeFileSync(`${cassette}.lock`, "another recorder", "utf8");
 
     try {
       const input = [
@@ -225,6 +226,7 @@ describe("tokentape CLI", () => {
       const toolsResponse = messages.find((message) => message.id === 2);
       assert.match(JSON.stringify(toolsResponse?.error), /Cassette miss/);
       assert.equal(existsSync(marker), false);
+      assert.equal(readFileSync(`${cassette}.lock`, "utf8"), "another recorder");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

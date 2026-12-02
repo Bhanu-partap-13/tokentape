@@ -107,6 +107,8 @@ returns an error rather than switching to a live server with different state.
 Only one `mcp-wrap` recorder may use a cassette path at a time; a `.lock` file
 prevents a second writer. Remove an orphaned lock only after checking that no
 recorder still owns that cassette.
+An incomplete cassette is still treated as a replay cassette in `auto` mode.
+Use an explicit `record` run with a fresh cassette when capturing a complete session.
 
 ---
 

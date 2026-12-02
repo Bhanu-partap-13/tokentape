@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { estimateUsageCostUsd } from "./pricing.js";
@@ -92,6 +92,7 @@ export class CassetteStore {
       } finally {
         closeSync(fd);
       }
+      if (existsSync(this.filePath)) chmodSync(temp, statSync(this.filePath).mode);
       renameSync(temp, this.filePath);
     } finally {
       if (existsSync(temp)) unlinkSync(temp);

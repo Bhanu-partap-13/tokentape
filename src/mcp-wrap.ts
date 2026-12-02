@@ -254,8 +254,7 @@ function createChildTransport(command: string, args: readonly string[]): ChildTr
 
 export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
   const requestedMode = options.mode ?? "replay";
-  const releaseLock = requestedMode === "record" || requestedMode === "auto"
-    ? lockCassette(options.cassettePath) : undefined;
+  let releaseLock: (() => void) | undefined;
   let mode: TapeMode = requestedMode;
   let transport: ChildTransport | undefined;
 
@@ -267,28 +266,13 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
   // Cassette parsing happens before the child exists. An invalid cassette can
   // therefore never leave an unowned server process behind.
   let tape: ReturnType<typeof createMcpTape>;
-  try {
-    tape = createMcpTape({
-    cassettePath: options.cassettePath,
-    mode: requestedMode,
-    upstream,
-    scrub: options.scrub,
-    });
-    if (requestedMode === "auto") {
-      mode = tape.store.getDocument().mcpEntries?.length ? "replay" : "record";
-      tape = createMcpTape({ cassettePath: options.cassettePath, mode, upstream, scrub: options.scrub });
-    }
-  } catch (error) {
-    releaseLock?.();
-    throw error;
-  }
-
   const inputLines = createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false });
   const inFlight = new Set<Promise<void>>();
   let interrupted = false;
   let resolveSignal!: () => void;
   const signalReceived = new Promise<void>((resolve) => { resolveSignal = resolve; });
   const stopForSignal = (exitCode: number): void => {
+    if (interrupted) return;
     interrupted = true;
     process.exitCode = exitCode;
     inputLines.close();
@@ -296,8 +280,8 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
   };
   const onSigint = (): void => stopForSignal(130);
   const onSigterm = (): void => stopForSignal(143);
-  process.once("SIGINT", onSigint);
-  process.once("SIGTERM", onSigterm);
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
 
   const track = (operation: Promise<void>): void => {
     inFlight.add(operation);
@@ -320,6 +304,30 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
   };
 
   try {
+    if (requestedMode === "auto") {
+      // Replay is read-only. Check again after locking before deciding to record:
+      // another recorder may have populated the cassette in between.
+      const snapshot = createMcpTape({ cassettePath: options.cassettePath, mode: "replay" });
+      if (snapshot.store.getDocument().mcpEntries?.length) {
+        mode = "replay";
+        tape = snapshot;
+      } else {
+        releaseLock = lockCassette(options.cassettePath);
+        const locked = createMcpTape({ cassettePath: options.cassettePath, mode: "replay" });
+        mode = locked.store.getDocument().mcpEntries?.length ? "replay" : "record";
+        tape = mode === "replay" ? locked : createMcpTape({
+          cassettePath: options.cassettePath, mode, upstream, scrub: options.scrub,
+        });
+        if (mode === "replay") {
+          releaseLock();
+          releaseLock = undefined;
+        }
+      }
+    } else {
+      if (mode === "record") releaseLock = lockCassette(options.cassettePath);
+      tape = createMcpTape({ cassettePath: options.cassettePath, mode, upstream, scrub: options.scrub });
+    }
+    if (interrupted) return;
     if (mode !== "replay") transport = createChildTransport(options.command, options.args ?? []);
 
     for await (const line of inputLines) {
@@ -355,13 +363,16 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
     const pendingAtEof = Promise.allSettled([...inFlight]);
     if (!interrupted) await settlesWithin(Promise.race([pendingAtEof, signalReceived]), REQUEST_DRAIN_MS);
   } finally {
-    process.removeListener("SIGINT", onSigint);
-    process.removeListener("SIGTERM", onSigterm);
     try {
       await transport?.close();
     } finally {
       await Promise.allSettled([...inFlight]);
-      releaseLock?.();
+      try {
+        releaseLock?.();
+      } finally {
+        process.removeListener("SIGINT", onSigint);
+        process.removeListener("SIGTERM", onSigterm);
+      }
     }
   }
 }
