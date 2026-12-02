@@ -86,6 +86,16 @@ const mcp = createMcpTape({
 const tools = await mcp.send({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
 ```
 
+Wrap an existing newline-delimited stdio MCP server without changing application code:
+
+```bash
+# Record calls while proxying them to the real server.
+tokentape mcp-wrap --cassette ./cassettes/filesystem.json --mode record -- npx @modelcontextprotocol/server-filesystem .
+
+# Replay from the cassette. The command after -- is not spawned.
+tokentape mcp-wrap --cassette ./cassettes/filesystem.json --mode replay -- npx @modelcontextprotocol/server-filesystem .
+```
+
 ---
 
 ## Architecture
@@ -106,6 +116,7 @@ flowchart LR
 
 ```bash
 tokentape proxy --cassette <file.json> [--port 4141] [--mode auto|record|replay] [--strategy canonical|exact|messages] [--target <url>]
+tokentape mcp-wrap --cassette <file.json> [--mode auto|record|replay|passthrough] -- <command> [args...]
 tokentape stats <file-or-dir> [--json]      # Token counts & estimated USD saved per CI run
 tokentape verify <file-or-dir> [--json]     # CI gate: validates schema & fails if any API key leaked
 tokentape inspect <file.json> [--json]      # Inspect recorded HTTP/SSE/MCP entries

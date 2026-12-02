@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -45,6 +45,86 @@ describe("tokentape CLI", () => {
 
       const stats = JSON.parse(runCli(["stats", dir, "--json"])) as { totalTokens: number };
       assert.equal(stats.totalTokens, 1500);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("records and replays a wrapped stdio MCP server without spawning it during replay", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tokentape-mcp-wrap-"));
+    const cassette = join(dir, "mcp.json");
+    const mockServer = join(dir, "mock-server.mjs");
+    const recordMarker = join(dir, "record-started.txt");
+    const replayMarker = join(dir, "replay-started.txt");
+    writeFileSync(
+      mockServer,
+      [
+        'import { writeFileSync } from "node:fs";',
+        'import { createInterface } from "node:readline";',
+        'writeFileSync(process.argv[2], "started", "utf8");',
+        'const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });',
+        'for await (const line of lines) {',
+        '  const request = JSON.parse(line);',
+        '  process.stdout.write(JSON.stringify({',
+        '    jsonrpc: "2.0",',
+        '    id: request.id,',
+        '    result: { tools: [{ name: "wrapped_search" }] },',
+        '  }) + "\\n");',
+        '}',
+      ].join("\n"),
+      "utf8",
+    );
+
+    try {
+      const recordRequest = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+      const recorded = execFileSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          "mcp-wrap",
+          "--cassette",
+          cassette,
+          "--mode",
+          "record",
+          "--",
+          process.execPath,
+          mockServer,
+          recordMarker,
+        ],
+        { encoding: "utf8", input: `${recordRequest}\n` },
+      );
+      assert.equal(existsSync(recordMarker), true);
+      assert.deepEqual(JSON.parse(recorded.trim()), {
+        jsonrpc: "2.0",
+        id: 1,
+        result: { tools: [{ name: "wrapped_search" }] },
+      });
+      const cassetteDocument = JSON.parse(readFileSync(cassette, "utf8")) as { mcpEntries: unknown[] };
+      assert.equal(cassetteDocument.mcpEntries.length, 1);
+
+      const replayRequest = JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/list", params: {} });
+      const replayed = execFileSync(
+        process.execPath,
+        [
+          CLI_PATH,
+          "mcp-wrap",
+          "--cassette",
+          cassette,
+          "--mode",
+          "replay",
+          "--",
+          process.execPath,
+          mockServer,
+          replayMarker,
+        ],
+        { encoding: "utf8", input: `${replayRequest}\n` },
+      );
+      assert.equal(existsSync(replayMarker), false, "replay mode must not spawn the wrapped command");
+      assert.deepEqual(JSON.parse(replayed.trim()), {
+        jsonrpc: "2.0",
+        id: 99,
+        result: { tools: [{ name: "wrapped_search" }] },
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
