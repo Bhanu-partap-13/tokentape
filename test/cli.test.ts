@@ -183,7 +183,7 @@ describe("tokentape CLI", () => {
     }
   });
 
-  it("keeps an auto session on cassette replay after a miss", () => {
+  it("runs the live server for the whole auto session even with existing entries", () => {
     const dir = mkdtempSync(join(tmpdir(), "tokentape-mcp-auto-init-"));
     const cassette = join(dir, "mcp.json");
     const mockServer = join(dir, "initialized-server.mjs");
@@ -208,8 +208,15 @@ describe("tokentape CLI", () => {
       }),
       "utf8",
     );
-    writeFileSync(mockServer, 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], "started");', "utf8");
-    writeFileSync(`${cassette}.lock`, "another recorder", "utf8");
+    writeFileSync(mockServer, [
+      'import { writeFileSync } from "node:fs";',
+      'import { createInterface } from "node:readline";',
+      'writeFileSync(process.argv[2], "started");',
+      'for await (const line of createInterface({ input: process.stdin })) {',
+      '  const request = JSON.parse(line);',
+      '  if ("id" in request) process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { live: true } }) + "\\n");',
+      '}',
+    ].join("\n"), "utf8");
 
     try {
       const input = [
@@ -224,9 +231,9 @@ describe("tokentape CLI", () => {
       );
       const messages = output.trim().split(/\r?\n/).map((line) => JSON.parse(line) as JsonRpcLike);
       const toolsResponse = messages.find((message) => message.id === 2);
-      assert.match(JSON.stringify(toolsResponse?.error), /Cassette miss/);
-      assert.equal(existsSync(marker), false);
-      assert.equal(readFileSync(`${cassette}.lock`, "utf8"), "another recorder");
+      assert.deepEqual(toolsResponse?.result, { live: true });
+      assert.equal(existsSync(marker), true);
+      assert.equal(existsSync(`${cassette}.lock`), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -253,7 +260,7 @@ describe("tokentape CLI", () => {
     }
   });
 
-  it("rejects a missing hyphen-prefixed secret and an already locked cassette", () => {
+  it("rejects a wrapper secret flag and an already locked cassette", () => {
     const dir = mkdtempSync(join(tmpdir(), "tokentape-mcp-options-"));
     const cassette = join(dir, "mcp.json");
     const mockServer = join(dir, "marker.mjs");
@@ -263,7 +270,7 @@ describe("tokentape CLI", () => {
     try {
       const invalid = spawnSync(process.execPath, [...base, "--secret", "-abc", "--", process.execPath, mockServer, marker], { encoding: "utf8" });
       assert.notEqual(invalid.status, 0);
-      assert.match(invalid.stderr, /--secret requires/);
+      assert.match(invalid.stderr, /does not accept --secret/);
       assert.equal(existsSync(marker), false);
 
       writeFileSync(`${cassette}.lock`, "existing writer", "utf8");

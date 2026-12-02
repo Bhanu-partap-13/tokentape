@@ -255,7 +255,9 @@ function createChildTransport(command: string, args: readonly string[]): ChildTr
 export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
   const requestedMode = options.mode ?? "replay";
   let releaseLock: (() => void) | undefined;
-  let mode: TapeMode = requestedMode;
+  // A live auto session records every exchange. Mixing cached and live replies
+  // cannot preserve a stateful server's session state.
+  const mode: TapeMode = requestedMode === "auto" ? "record" : requestedMode;
   let transport: ChildTransport | undefined;
 
   const upstream: McpTransportHandler = async (request) => {
@@ -304,29 +306,8 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
   };
 
   try {
-    if (requestedMode === "auto") {
-      // Replay is read-only. Check again after locking before deciding to record:
-      // another recorder may have populated the cassette in between.
-      const snapshot = createMcpTape({ cassettePath: options.cassettePath, mode: "replay" });
-      if (snapshot.store.getDocument().mcpEntries?.length) {
-        mode = "replay";
-        tape = snapshot;
-      } else {
-        releaseLock = lockCassette(options.cassettePath);
-        const locked = createMcpTape({ cassettePath: options.cassettePath, mode: "replay" });
-        mode = locked.store.getDocument().mcpEntries?.length ? "replay" : "record";
-        tape = mode === "replay" ? locked : createMcpTape({
-          cassettePath: options.cassettePath, mode, upstream, scrub: options.scrub,
-        });
-        if (mode === "replay") {
-          releaseLock();
-          releaseLock = undefined;
-        }
-      }
-    } else {
-      if (mode === "record") releaseLock = lockCassette(options.cassettePath);
-      tape = createMcpTape({ cassettePath: options.cassettePath, mode, upstream, scrub: options.scrub });
-    }
+    if (mode === "record") releaseLock = lockCassette(options.cassettePath);
+    tape = createMcpTape({ cassettePath: options.cassettePath, mode, upstream, scrub: options.scrub });
     if (interrupted) return;
     if (mode !== "replay") transport = createChildTransport(options.command, options.args ?? []);
 
@@ -363,12 +344,15 @@ export async function runMcpWrap(options: McpWrapOptions): Promise<void> {
     const pendingAtEof = Promise.allSettled([...inFlight]);
     if (!interrupted) await settlesWithin(Promise.race([pendingAtEof, signalReceived]), REQUEST_DRAIN_MS);
   } finally {
+    let childStopped = false;
     try {
       await transport?.close();
+      childStopped = true;
     } finally {
       await Promise.allSettled([...inFlight]);
       try {
-        releaseLock?.();
+        // Keep the lock if shutdown could not confirm child termination.
+        if (childStopped) releaseLock?.();
       } finally {
         process.removeListener("SIGINT", onSigint);
         process.removeListener("SIGTERM", onSigterm);

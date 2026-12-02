@@ -98,17 +98,14 @@ tokentape mcp-wrap --cassette ./cassettes/filesystem.json --mode replay -- npx @
 
 `mcp-wrap` defaults to `replay`, so it never starts a server or writes a cassette unless
 you explicitly select `record`, `auto`, or `passthrough`. Known API-key formats are
-redacted from recorded MCP parameters, results, and errors. Use `--secret <value>` for
-additional credentials. Cassettes can still contain prompts, file contents, and other
-application data, so review them before committing or sharing them.
-In `auto` mode an existing MCP cassette is replayed for the whole session; a new
-cassette is recorded for the whole session. A missing entry in a replay session
-returns an error rather than switching to a live server with different state.
+redacted from recorded MCP parameters, results, and errors. Cassettes can still
+contain prompts, file contents, and other application data, so review them before
+committing or sharing them. The CLI scrub command does not sanitize MCP entries.
+In `auto` mode the server runs and the whole session is recorded. Use `replay`
+explicitly to answer only from the cassette without spawning the server.
 Only one `mcp-wrap` recorder may use a cassette path at a time; a `.lock` file
 prevents a second writer. Remove an orphaned lock only after checking that no
 recorder still owns that cassette.
-An incomplete cassette is still treated as a replay cassette in `auto` mode.
-Use an explicit `record` run with a fresh cassette when capturing a complete session.
 
 ---
 
@@ -130,7 +127,7 @@ flowchart LR
 
 ```bash
 tokentape proxy --cassette <file.json> [--port 4141] [--mode auto|record|replay] [--strategy canonical|exact|messages] [--target <url>]
-tokentape mcp-wrap --cassette <file.json> [--mode auto|record|replay|passthrough] [--secret <value>] -- <command> [args...]
+tokentape mcp-wrap --cassette <file.json> [--mode auto|record|replay|passthrough] -- <command> [args...]
 tokentape stats <file-or-dir> [--json]      # Token counts & estimated USD saved per CI run
 tokentape verify <file-or-dir> [--json]     # CI gate: validates schema & fails if any API key leaked
 tokentape inspect <file.json> [--json]      # Inspect recorded HTTP/SSE/MCP entries

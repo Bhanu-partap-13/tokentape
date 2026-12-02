@@ -18,7 +18,7 @@ describe("tokentape HTTP, SSE streaming, secret scrubbing, proxy & MCP", () => {
   it("redacts explicitly supplied short secrets", () => {
     assert.equal(scrubText("token=abc", { extraSecrets: ["abc"] }), "token=[REDACTED]");
   });
-  it("preserves existing cassette permissions across atomic saves", () => {
+  it("preserves existing cassette permissions when saving", () => {
     if (process.platform === "win32") return;
     const dir = mkdtempSync(join(tmpdir(), "tokentape-permissions-"));
     const cassette = join(dir, "shared.json");
